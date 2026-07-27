@@ -294,6 +294,8 @@ function importData(input) {
     try {
       const d = JSON.parse(reader.result);
       if (!d.workouts || !d.exercises) throw new Error("Format");
+      if (!d.exMeta) d.exMeta = {};
+      editing = null; confirmDelete = null;
       data = d; save(); render();
     } catch(e) { alert("Datei konnte nicht gelesen werden – ist das ein Backup dieses Trackers?"); }
   };
