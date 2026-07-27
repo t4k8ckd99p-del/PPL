@@ -104,6 +104,7 @@ try {
 if (!data) data = { workouts:[], exercises:JSON.parse(JSON.stringify(DEFAULT_EXERCISES)), active:null };
 if (!data.exercises) data.exercises = JSON.parse(JSON.stringify(DEFAULT_EXERCISES));
 if (!data.workouts) data.workouts = [];
+if (!data.exMeta) data.exMeta = {}; // { Übungsname: {bw:bool, uni:bool} }
 
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(data)); }
@@ -116,6 +117,8 @@ let chartMode = "best";
 let confirmDelete = null;
 let selectedEx = null;
 let editing = null; // {ex, index} während ein Satz bearbeitet wird
+let draftNewEx = "";
+let newExBw = false, newExUni = false;
 const draftWeights = {}; // zuletzt eingegebenes Gewicht pro Übung
 
 // ---------- Helfer ----------
@@ -132,6 +135,14 @@ function lastEntry(day, exName) {
     .sort((a,b)=> new Date(b.date)-new Date(a.date));
   return s.length ? { date:s[0].date, sets:s[0].entries[exName],
     note:(s[0].notes||{})[exName]||null } : null;
+}
+
+// Satz-Darstellung: berücksichtigt Körpergewicht (BW) und Links/Rechts
+function setShort(ex, s) {
+  const m = data.exMeta[ex] || {};
+  const w = m.bw ? (Number(s.w) ? "BW+"+num(s.w) : "BW") : num(s.w);
+  const reps = (s.r != null) ? s.r : (s.rL||0)+"|"+(s.rR||0);
+  return w+"×"+reps;
 }
 
 // ---------- Aktionen ----------
@@ -164,16 +175,26 @@ function finishWorkout() {
 }
 
 function addSet(ex) {
+  const m = data.exMeta[ex] || {};
   const wEl = document.getElementById("w-"+cssId(ex));
-  const rEl = document.getElementById("r-"+cssId(ex));
-  const w = parseFloat(String(wEl.value).replace(",","."));
-  const r = parseInt(rEl.value,10);
-  if (isNaN(w) || isNaN(r) || r<=0) return;
+  let w = parseFloat(String(wEl.value).replace(",","."));
+  if (isNaN(w)) { if (m.bw) w = 0; else return; }
+  let set;
+  if (m.uni) {
+    const rL = parseInt(document.getElementById("rl-"+cssId(ex)).value,10);
+    const rR = parseInt(document.getElementById("rr-"+cssId(ex)).value,10);
+    if ((isNaN(rL)||rL<=0) && (isNaN(rR)||rR<=0)) return;
+    set = { w, rL:(isNaN(rL)||rL<0)?0:rL, rR:(isNaN(rR)||rR<0)?0:rR };
+  } else {
+    const r = parseInt(document.getElementById("r-"+cssId(ex)).value,10);
+    if (isNaN(r) || r<=0) return;
+    set = { w, r };
+  }
   if (editing && editing.ex===ex) {
-    data.active.entries[ex][editing.index] = {w,r};
+    data.active.entries[ex][editing.index] = set;
     editing = null;
   } else {
-    data.active.entries[ex].push({w,r});
+    data.active.entries[ex].push(set);
   }
   draftWeights[ex] = wEl.value;
   save(); render();
@@ -192,12 +213,13 @@ function setNote(ex,val) {
 }
 
 function addExercise() {
-  const el = document.getElementById("new-ex");
-  const n = el.value.trim();
+  const n = draftNewEx.trim();
   const day = data.active.day;
   if (!n || data.exercises[day].includes(n)) return;
   data.exercises[day].push(n);
+  data.exMeta[n] = { bw:newExBw, uni:newExUni };
   data.active.entries[n] = [];
+  draftNewEx = ""; newExBw = false; newExUni = false;
   save(); render();
 }
 
@@ -228,6 +250,38 @@ function exportData() {
   const a = document.createElement("a");
   a.href = url;
   a.download = "ppl-tracker-backup-" + new Date().toISOString().slice(0,10) + ".json";
+  document.body.appendChild(a); a.click(); a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function exportCsv() {
+  const rows = [["Datum","Tag","Uebung","Koerpergewicht","Gewicht_kg","Wdh","Wdh_links","Wdh_rechts","Notiz"]];
+  const sorted = [...data.workouts].sort((a,b)=>new Date(a.date)-new Date(b.date));
+  for (const w of sorted) {
+    for (const [ex,sets] of Object.entries(w.entries)) {
+      const m = data.exMeta[ex] || {};
+      const note = (w.notes||{})[ex] || "";
+      sets.forEach((s,i)=>{
+        rows.push([
+          new Date(w.date).toLocaleDateString("de-CH"),
+          DAYS[w.day].label,
+          ex,
+          m.bw ? "ja" : "nein",
+          s.w != null ? s.w : "",
+          s.r != null ? s.r : "",
+          s.rL != null ? s.rL : "",
+          s.rR != null ? s.rR : "",
+          i===0 ? note : ""
+        ]);
+      });
+    }
+  }
+  const csv = rows.map(r=>r.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(";")).join("\r\n");
+  const blob = new Blob(["\ufeff"+csv], {type:"text/csv;charset=utf-8"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "ppl-trainingsdaten-" + new Date().toISOString().slice(0,10) + ".csv";
   document.body.appendChild(a); a.click(); a.remove();
   URL.revokeObjectURL(url);
 }
@@ -300,7 +354,9 @@ function homeView() {
       <span style="color:${d.color};font-size:22px">›</span></button>`;
   }
 
-  html += `<div class="row" style="margin-top:8px">
+  html += `<button class="ghost" style="width:100%;margin-top:8px"
+    onclick="exportCsv()">Trainingsdaten als CSV exportieren (Excel)</button>
+  <div class="row" style="margin-top:8px">
     <button class="ghost" style="flex:1" onclick="exportData()">Backup exportieren</button>
     <label class="ghost" style="flex:1;text-align:center">Backup laden
       <input type="file" accept=".json" style="display:none" onchange="importData(this)">
@@ -354,9 +410,10 @@ function workoutView() {
             onclick="removeExercise('${esc(ex).replace(/'/g,"\\'")}')">✕</button>
         </div></div>`;
 
+    const m = data.exMeta[ex] || {};
     if (last) {
       html += `<div class="lastline">Letztes Mal (${fmtDate(last.date)}):
-        <span class="mono">${last.sets.map(s=>num(s.w)+"×"+s.r).join("&nbsp;&nbsp;")}</span></div>`;
+        <span class="mono">${last.sets.map(s=>setShort(ex,s)).join("&nbsp;&nbsp;")}</span></div>`;
       if (last.note) html += `<div class="lastline">Notiz: ${esc(last.note)}</div>`;
     }
     if (sets.length) {
@@ -366,16 +423,24 @@ function workoutView() {
         html += `<button class="setchip mono"
           style="border-color:${on?d.hex:d.hex+'55'};${on?'background:'+d.hex+'22;':''}"
           onclick="startEditSet('${esc(ex).replace(/'/g,"\\'")}',${i})"
-          title="Tippen zum Bearbeiten">${num(s.w)} kg × ${s.r}</button>`;
+          title="Tippen zum Bearbeiten">${setShort(ex,s)}</button>`;
       });
       html += `</div>`;
     }
-    const wVal = ed!=null ? num(sets[ed].w) : (draftWeights[ex]?esc(draftWeights[ex]):"");
-    const rVal = ed!=null ? sets[ed].r : "";
+    const wVal = ed!=null ? (sets[ed].w ? num(sets[ed].w) : "") : (draftWeights[ex]?esc(draftWeights[ex]):"");
     html += `<div class="row" style="margin-top:10px">
-      <input class="mono" id="w-${id}" inputmode="decimal" placeholder="kg" value="${wVal}">
-      <input class="mono" id="r-${id}" inputmode="numeric" placeholder="Wdh." value="${rVal}">
-      <button class="btn" style="background:${d.color}"
+      <input class="mono" id="w-${id}" inputmode="decimal"
+        placeholder="${m.bw?"+kg":"kg"}" value="${wVal}">`;
+    if (m.uni) {
+      const rlVal = ed!=null ? (sets[ed].rL||"") : "";
+      const rrVal = ed!=null ? (sets[ed].rR||"") : "";
+      html += `<input class="mono" id="rl-${id}" inputmode="numeric" placeholder="Wdh. L" value="${rlVal}">
+      <input class="mono" id="rr-${id}" inputmode="numeric" placeholder="Wdh. R" value="${rrVal}">`;
+    } else {
+      const rVal = ed!=null ? (sets[ed].r||"") : "";
+      html += `<input class="mono" id="r-${id}" inputmode="numeric" placeholder="Wdh." value="${rVal}">`;
+    }
+    html += `<button class="btn" style="background:${d.color}"
         onclick="addSet('${esc(ex).replace(/'/g,"\\'")}')">${ed!=null?"✓":"OK"}</button>
     </div>`;
     if (ed!=null) {
@@ -389,10 +454,19 @@ function workoutView() {
       onchange="setNote('${esc(ex).replace(/'/g,"\\'")}',this.value)"></div>`;
   }
 
-  html += `<div class="card row">
-      <input id="new-ex" placeholder="Übung hinzufügen…">
-      <button class="btn" style="background:var(--card2);color:var(--text)"
-        onclick="addExercise()">+</button></div>
+  html += `<div class="card">
+      <div class="row">
+        <input id="new-ex" placeholder="Übung hinzufügen…" value="${esc(draftNewEx)}"
+          oninput="draftNewEx=this.value">
+        <button class="btn" style="background:var(--card2);color:var(--text)"
+          onclick="addExercise()">+</button>
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="ghost" style="flex:1;${newExBw?'color:var(--text);border-color:var(--muted);':''}"
+          onclick="newExBw=!newExBw;render()">${newExBw?"✓ ":""}Körpergewicht</button>
+        <button class="ghost" style="flex:1;${newExUni?'color:var(--text);border-color:var(--muted);':''}"
+          onclick="newExUni=!newExUni;render()">${newExUni?"✓ ":""}Links/Rechts einzeln</button>
+      </div></div>
     <button class="btn" style="background:${d.color};width:100%;padding:16px;font-size:17px"
       onclick="finishWorkout()">Workout beenden &amp; speichern</button>`;
   return html;
@@ -412,7 +486,11 @@ function progressView() {
     .sort((a,b)=>new Date(a.date)-new Date(b.date))
     .map(w=>{
       const b = bestSet(w.entries[selectedEx]);
-      const vol = w.entries[selectedEx].reduce((n,s)=>n+s.w*s.r,0);
+      const vol = w.entries[selectedEx].reduce((n,s)=>{
+        const reps = (s.r != null) ? s.r : (s.rL||0)+(s.rR||0);
+        const wt = Number(s.w)||0;
+        return n + (wt>0 ? wt*reps : reps);
+      },0);
       return { date:fmtDate(w.date), best:Number(b.w), vol:Math.round(vol) };
     });
 
@@ -493,7 +571,7 @@ function historyView() {
     html += `</div><div style="margin-top:8px">`;
     for (const [ex,sets] of Object.entries(w.entries)) {
       html += `<div class="histline"><span style="color:var(--muted)">${esc(ex)}: </span>
-        <span class="mono">${sets.map(s=>num(s.w)+"×"+s.r).join("&nbsp;&nbsp;")}</span></div>`;
+        <span class="mono">${sets.map(s=>setShort(ex,s)).join("&nbsp;&nbsp;")}</span></div>`;
       const n = (w.notes||{})[ex];
       if (n) html += `<div class="histline" style="color:var(--muted);font-style:italic;
         margin-left:8px">„${esc(n)}"</div>`;
