@@ -127,6 +127,12 @@ const esc = s => String(s).replace(/[&<>"']/g, c =>
 const fmtDate = iso => new Date(iso).toLocaleDateString("de-CH",
   { day:"2-digit", month:"2-digit", year:"2-digit" });
 const bestSet = sets => sets.reduce((a,b)=> Number(b.w)>Number(a.w)?b:a);
+const repsOf = s => (s.r != null) ? s.r : (s.rL||0)+(s.rR||0);
+const topSet = sets => sets.reduce((a,b)=>{
+  if (Number(b.w) > Number(a.w)) return b;
+  if (Number(b.w) === Number(a.w) && repsOf(b) > repsOf(a)) return b;
+  return a;
+});
 const num = n => Number(n) % 1 === 0 ? Number(n) : Number(n).toFixed(1);
 
 function lastEntry(day, exName) {
@@ -213,9 +219,14 @@ function setNote(ex,val) {
 }
 
 function addExercise() {
-  const n = draftNewEx.trim();
+  const el = document.getElementById("new-ex");
+  const n = ((el && el.value) || draftNewEx).trim();
   const day = data.active.day;
-  if (!n || data.exercises[day].includes(n)) return;
+  if (!n) return;
+  if (data.exercises[day].includes(n)) {
+    alert("Diese Übung gibt es an diesem Tag schon.");
+    return;
+  }
   data.exercises[day].push(n);
   data.exMeta[n] = { bw:newExBw, uni:newExUni };
   data.active.entries[n] = [];
@@ -367,11 +378,16 @@ function homeView() {
 }
 
 function deltaHtml(cur, prev) {
-  if (cur==null || prev==null) return "";
-  const d = cur - prev;
-  if (d===0) return `<span class="delta-flat mono">±0</span>`;
-  const cls = d>0 ? "delta-up" : "delta-down";
-  return `<span class="${cls} mono">${d>0?"▲":"▼"} ${num(Math.abs(d))} kg</span>`;
+  if (!cur || !prev) return "";
+  const dw = Number(cur.w) - Number(prev.w);
+  if (dw !== 0) {
+    const cls = dw>0 ? "delta-up" : "delta-down";
+    return `<span class="${cls} mono">${dw>0?"▲":"▼"} ${num(Math.abs(dw))} kg</span>`;
+  }
+  const dr = repsOf(cur) - repsOf(prev);
+  if (dr === 0) return `<span class="delta-flat mono">±0</span>`;
+  const cls = dr>0 ? "delta-up" : "delta-down";
+  return `<span class="${cls} mono">${dr>0?"▲":"▼"} ${Math.abs(dr)} Wdh.</span>`;
 }
 
 function workoutView() {
@@ -393,8 +409,8 @@ function workoutView() {
   for (const ex of data.exercises[a.day]) {
     const sets = a.entries[ex] || [];
     const last = lastEntry(a.day, ex);
-    const curBest = sets.length ? Number(bestSet(sets).w) : null;
-    const lastBest = last ? Number(bestSet(last.sets).w) : null;
+    const curBest = sets.length ? topSet(sets) : null;
+    const lastBest = last ? topSet(last.sets) : null;
     const id = cssId(ex);
     const ed = (editing && editing.ex===ex) ? editing.index : null;
     const note = ((a.notes||{})[ex]) || "";
