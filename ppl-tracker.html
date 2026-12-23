@@ -10,13 +10,15 @@
   :root {
     --bg:#101114; --card:#1A1C20; --card2:#22252B; --border:#2A2D33;
     --text:#ECEDEF; --muted:#8A8F98;
-    --push:#FF5C5C; --pull:#5CA8FF; --legs:#7ED957;
+    --push:#FF5C5C; --pull:#5CA8FF; --legs:#7ED957; --home:#C4A0FF;
   }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   body {
     margin:0; background:var(--bg); color:var(--text);
     font-family:system-ui,-apple-system,'Segoe UI',sans-serif;
-    padding:16px 14px calc(84px + env(safe-area-inset-bottom));
+    padding:calc(16px + env(safe-area-inset-top, 0px)) 14px calc(84px + env(safe-area-inset-bottom, 0px));
+    padding-left:max(14px, env(safe-area-inset-left, 0px));
+    padding-right:max(14px, env(safe-area-inset-right, 0px));
     max-width:480px; margin:0 auto;
   }
   h1 { font-size:26px; font-weight:900; letter-spacing:-.5px; margin:6px 0 4px; }
@@ -77,6 +79,35 @@
     background:var(--card2); color:var(--muted); font-size:13px; font-weight:600;
   }
   .toggle button.on { color:var(--text); border-color:var(--muted); }
+  .daybtn { color:var(--text); }
+  .row > input { min-width:0; flex:1 1 0; }
+  .home-setting {
+    width:100%; display:flex; align-items:center; justify-content:space-between;
+    gap:12px; text-align:left; min-height:64px; color:var(--text);
+  }
+  .switch {
+    width:48px; height:28px; flex:0 0 48px; padding:3px; border-radius:20px;
+    background:var(--card2); border:1px solid var(--muted);
+    display:flex; align-items:center; transition:background .15s;
+  }
+  .switch::after { content:""; width:20px; height:20px; border-radius:50%; background:var(--muted); transition:transform .15s; }
+  .home-setting[aria-checked="true"] .switch { background:var(--home); border-color:var(--home); }
+  .home-setting[aria-checked="true"] .switch::after { background:var(--bg); transform:translateX(20px); }
+  body.workout-open { padding-bottom:calc(112px + env(safe-area-inset-bottom, 0px)); }
+  .workout-actions {
+    position:fixed; z-index:10; bottom:0; left:0; right:0;
+    background:rgba(16,17,20,.97); border-top:1px solid var(--border);
+    -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px);
+    padding:10px max(14px, env(safe-area-inset-right, 0px))
+      calc(12px + env(safe-area-inset-bottom, 0px)) max(14px, env(safe-area-inset-left, 0px));
+  }
+  .workout-actions-inner { display:flex; align-items:stretch; gap:10px; max-width:452px; margin:0 auto; }
+  .workout-actions button { min-height:52px; padding:10px 12px; font-size:15px; }
+  .workout-actions .cancel-workout { flex:0 0 auto; color:var(--text); }
+  .workout-actions .finish-workout { flex:1; min-width:0; }
+  @media (max-width:350px) {
+    .workout-actions button { font-size:14px; padding:10px 9px; }
+  }
 </style>
 </head>
 <body>
@@ -91,9 +122,11 @@ const DAYS = {
   push: { label:"Push", color:"var(--push)", hex:"#FF5C5C", sub:"Brust · Schultern · Trizeps" },
   pull: { label:"Pull", color:"var(--pull)", hex:"#5CA8FF", sub:"Rücken · Bizeps" },
   legs: { label:"Legs", color:"var(--legs)", hex:"#7ED957", sub:"Beine · Waden" },
+  home: { label:"Homeworkout", color:"var(--home)", hex:"#C4A0FF", sub:"Zusätzliches Training zu Hause" },
 };
 const ORDER = ["push","pull","legs"];
-const DEFAULT_EXERCISES = { push:[], pull:[], legs:[] };
+const ALL_DAYS = [...ORDER, "home"];
+const DEFAULT_EXERCISES = { push:[], pull:[], legs:[], home:[] };
 const KEY = "ppl-tracker-data";
 
 // ---------- Daten ----------
@@ -102,9 +135,20 @@ try {
   data = JSON.parse(localStorage.getItem(KEY)) || null;
 } catch(e) { data = null; }
 if (!data) data = { workouts:[], exercises:JSON.parse(JSON.stringify(DEFAULT_EXERCISES)), active:null };
-if (!data.exercises) data.exercises = JSON.parse(JSON.stringify(DEFAULT_EXERCISES));
-if (!data.workouts) data.workouts = [];
-if (!data.exMeta) data.exMeta = {}; // { Übungsname: {bw:bool, uni:bool} }
+function normalizeData(d) {
+  if (!d.exercises) d.exercises = JSON.parse(JSON.stringify(DEFAULT_EXERCISES));
+  for (const day of ALL_DAYS) {
+    if (!Array.isArray(d.exercises[day])) d.exercises[day] = [];
+  }
+  if (!Array.isArray(d.workouts)) d.workouts = [];
+  if (!d.exMeta) d.exMeta = {};
+  // Alte PPL-Backups bleiben kompatibel. Historische Homeworkouts werden nie gelöscht.
+  if (typeof d.homeEnabled !== "boolean") {
+    d.homeEnabled = d.exercises.home.length > 0 || d.workouts.some(w=>w.day==="home") || d.active?.day==="home";
+  }
+  return d;
+}
+data = normalizeData(data);
 
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(data)); }
@@ -152,17 +196,28 @@ function setShort(ex, s) {
 }
 
 // ---------- Aktionen ----------
+function toggleHomeWorkout() {
+  if (data.active) return;
+  data.homeEnabled = !data.homeEnabled;
+  save(); render();
+}
+
 function startWorkout(day) {
+  if (data.active || !ALL_DAYS.includes(day) || (day==="home" && !data.homeEnabled)) return;
   const entries = {};
   data.exercises[day].forEach(ex => entries[ex]=[]);
   data.active = { day, date:new Date().toISOString(), entries, notes:{} };
-  save(); view = "workout"; render();
+  editing = null; draftNewEx = ""; newExBw = false; newExUni = false;
+  save(); view = "workout"; render(); window.scrollTo(0,0);
 }
 
 function resumeInfo() { return data.active; }
 
 function cancelWorkout() {
-  data.active = null; save(); view = "home"; render();
+  if (!data.active) return;
+  if (!confirm("Workout wirklich abbrechen? Erfasste Sätze und Notizen dieses Workouts werden verworfen.")) return;
+  data.active = null; editing = null; draftNewEx = ""; newExBw = false; newExUni = false;
+  save(); view = "home"; render(); window.scrollTo(0,0);
 }
 
 function finishWorkout() {
@@ -177,7 +232,7 @@ function finishWorkout() {
     });
     data.workouts.push({ id:Date.now().toString(), date:a.date, day:a.day, entries:filled, notes });
   }
-  data.active = null; editing = null; save(); view = "home"; render();
+  data.active = null; editing = null; save(); view = "home"; render(); window.scrollTo(0,0);
 }
 
 function addSet(ex) {
@@ -304,10 +359,9 @@ function importData(input) {
   reader.onload = () => {
     try {
       const d = JSON.parse(reader.result);
-      if (!d.workouts || !d.exercises) throw new Error("Format");
-      if (!d.exMeta) d.exMeta = {};
-      editing = null; confirmDelete = null;
-      data = d; save(); render();
+      if (!Array.isArray(d.workouts) || !d.exercises || typeof d.exercises !== "object") throw new Error("Format");
+      editing = null; confirmDelete = null; selectedEx = null;
+      data = normalizeData(d); view = data.active ? "workout" : "home"; save(); render(); window.scrollTo(0,0);
     } catch(e) { alert("Datei konnte nicht gelesen werden – ist das ein Backup dieses Trackers?"); }
   };
   reader.readAsText(file);
@@ -322,6 +376,7 @@ function render() {
   else if (view==="workout") app.innerHTML = workoutView();
   else if (view==="progress") app.innerHTML = progressView();
   else if (view==="history") app.innerHTML = historyView();
+  document.body.classList.toggle("workout-open", view==="workout");
   renderTabs();
   window.scrollTo(0, window.scrollY); // Position halten
 }
@@ -338,7 +393,9 @@ function renderTabs() {
 
 function homeView() {
   const last = [...data.workouts].sort((a,b)=>new Date(b.date)-new Date(a.date))[0];
-  const suggested = last ? ORDER[(ORDER.indexOf(last.day)+1)%3] : "push";
+  const lastPpl = data.workouts.filter(w=>ORDER.includes(w.day)).sort((a,b)=>new Date(b.date)-new Date(a.date))[0];
+  const suggested = lastPpl ? ORDER[(ORDER.indexOf(lastPpl.day)+1)%ORDER.length] : "push";
+  const visibleDays = data.homeEnabled ? ALL_DAYS : ORDER;
   let html = `<h1>Training starten</h1>
     <p class="sub">${last
       ? "Letztes Training: "+DAYS[last.day].label+" am "+fmtDate(last.date)
@@ -355,7 +412,7 @@ function homeView() {
       </div></div>`;
   }
 
-  for (const key of ORDER) {
+  for (const key of visibleDays) {
     const d = DAYS[key];
     html += `<button class="card daybtn" style="border-left-color:${d.color}"
       onclick="startWorkout('${key}')">
@@ -367,7 +424,11 @@ function homeView() {
       <span style="color:${d.color};font-size:22px">›</span></button>`;
   }
 
-  html += `<button class="ghost" style="width:100%;margin-top:8px"
+  html += `<button class="card home-setting" role="switch" aria-checked="${data.homeEnabled}" onclick="toggleHomeWorkout()">
+      <div><div style="font-weight:800;font-size:15px">Homeworkout</div>
+      <div class="lastline">Optionaler vierter Tag · ${data.homeEnabled?"Ein":"Aus"}</div></div>
+      <span class="switch" aria-hidden="true"></span></button>
+    <button class="ghost" style="width:100%;margin-top:8px"
     onclick="exportCsv()">Trainingsdaten als CSV exportieren (Excel)</button>
   <div class="row" style="margin-top:8px">
     <button class="ghost" style="flex:1" onclick="exportData()">Backup exportieren</button>
@@ -396,9 +457,7 @@ function workoutView() {
   const d = DAYS[a.day];
   const totalSets = Object.values(a.entries).reduce((n,s)=>n+s.length,0);
 
-  let html = `<div style="display:flex;align-items:baseline;justify-content:space-between">
-      <h1 style="color:${d.color}">${d.label}</h1>
-      <button class="ghost" onclick="cancelWorkout()">Abbrechen</button></div>
+  let html = `<h1 style="color:${d.color}">${d.label}</h1>
     <p class="sub" style="font-size:13px">${fmtDate(a.date)} · ${totalSets} Sätze erfasst</p>`;
 
   if (!data.exercises[a.day].length) {
@@ -485,8 +544,11 @@ function workoutView() {
         <button class="ghost" style="flex:1;${newExUni?'color:var(--text);border-color:var(--muted);':''}"
           onclick="newExUni=!newExUni;render()">${newExUni?"✓ ":""}Links/Rechts einzeln</button>
       </div></div>
-    <button class="btn" style="background:${d.color};width:100%;padding:16px;font-size:17px"
-      onclick="finishWorkout()">Workout beenden &amp; speichern</button>`;
+    <footer class="workout-actions"><div class="workout-actions-inner">
+      <button class="ghost cancel-workout" onclick="cancelWorkout()">Abbrechen</button>
+      <button class="btn finish-workout" style="background:${d.color}"
+        onclick="finishWorkout()">Beenden &amp; speichern</button>
+    </div></footer>`;
   return html;
 }
 
@@ -512,7 +574,7 @@ function progressView() {
       return { date:fmtDate(w.date), best:Number(b.w), vol:Math.round(vol) };
     });
 
-  const day = ORDER.find(dd=>data.workouts.some(w=>w.day===dd && w.entries[selectedEx])) || "push";
+  const day = ALL_DAYS.find(dd=>data.workouts.some(w=>w.day===dd && w.entries[selectedEx])) || "push";
   const color = DAYS[day].hex;
   const vals = points.map(p=> chartMode==="best" ? p.best : p.vol);
   const label = chartMode==="best" ? "Bester Satz (kg)" : "Volumen pro Training (kg × Wdh.)";
