@@ -108,11 +108,60 @@
   @media (max-width:350px) {
     .workout-actions button { font-size:14px; padding:10px 9px; }
   }
+  /* Kurze, nicht blockierende Gym-Meme-Reaktionen */
+  #reaction-live {
+    position:fixed; z-index:20;
+    left:50%; transform:translateX(-50%);
+    bottom:calc(94px + env(safe-area-inset-bottom, 0px));
+    width:min(calc(100% - 28px), 420px); pointer-events:none;
+  }
+  .reaction {
+    --accent:#7ED957;
+    position:relative; isolation:isolate; overflow:hidden;
+    display:flex; align-items:center; gap:12px;
+    padding:15px; border:1px solid var(--accent); border-left-width:5px;
+    border-radius:15px; background:#1C2026;
+    box-shadow:0 6px 28px #0008;
+    animation:reaction-in .32s cubic-bezier(.2,.8,.3,1) both;
+  }
+  .reaction.down { --accent:#FF7777; }
+  .reaction.reps { --accent:#5CA8FF; }
+  .reaction.pr { --accent:#FFD166; }
+  .reaction-icon {
+    position:relative; z-index:1; display:grid; place-items:center;
+    font-size:32px; flex:0 0 46px; height:46px; border-radius:12px;
+    background:#ffffff0b; animation:reaction-pop .5s ease both;
+  }
+  .reaction.down .reaction-icon { animation:reaction-nudge .45s ease both; }
+  .reaction-copy { flex:1; min-width:0; position:relative; z-index:1; }
+  .reaction-title { color:var(--accent); font-weight:900; font-size:17px; letter-spacing:.2px; line-height:1.2; }
+  .reaction-delta { font-size:12px; color:var(--text); margin-top:3px; font-weight:700; }
+  .reaction-quote { font-size:13px; color:var(--text); margin-top:5px; line-height:1.35; }
+  .reaction-detail { font-size:11px; color:var(--muted); margin-top:3px; }
+  .reaction-particle {
+    position:absolute; left:13%; top:52%; width:6px; height:9px;
+    border-radius:2px; background:var(--particle);
+    animation:reaction-burst .8s ease-out both; animation-delay:var(--delay);
+    opacity:0; z-index:0;
+  }
+  @keyframes reaction-in { from { opacity:0; transform:translateY(12px) scale(.96); } to { opacity:1; transform:none; } }
+  @keyframes reaction-pop { 0% { transform:scale(.6) rotate(-9deg); } 55% { transform:scale(1.25) rotate(5deg); } 100% { transform:none; } }
+  @keyframes reaction-nudge { 0%,100% { transform:none; } 25% { transform:rotate(-9deg); } 50% { transform:rotate(9deg); } 75% { transform:rotate(-5deg); } }
+  @keyframes reaction-burst {
+    0% { opacity:0; transform:translate(0,0) rotate(0); }
+    20% { opacity:.9; }
+    100% { opacity:0; transform:translate(var(--dx),var(--dy)) rotate(var(--spin)); }
+  }
+  @media (prefers-reduced-motion:reduce) {
+    .reaction,.reaction-icon { animation:none !important; }
+    .reaction-particle { display:none; }
+  }
 </style>
 </head>
 <body>
 <div id="app"></div>
 <nav class="tabbar" id="tabbar"></nav>
+<div id="reaction-live" role="status" aria-live="polite" aria-atomic="true"></div>
 
 <script>
 "use strict";
@@ -142,6 +191,7 @@ function normalizeData(d) {
   }
   if (!Array.isArray(d.workouts)) d.workouts = [];
   if (!d.exMeta) d.exMeta = {};
+  if (typeof d.reactionsEnabled !== "boolean") d.reactionsEnabled = true;
   // Alte PPL-Backups bleiben kompatibel. Historische Homeworkouts werden nie gelöscht.
   if (typeof d.homeEnabled !== "boolean") {
     d.homeEnabled = d.exercises.home.length > 0 || d.workouts.some(w=>w.day==="home") || d.active?.day==="home";
@@ -164,6 +214,7 @@ let editing = null; // {ex, index} während ein Satz bearbeitet wird
 let draftNewEx = "";
 let newExBw = false, newExUni = false;
 const draftWeights = {}; // zuletzt eingegebenes Gewicht pro Übung
+let reactionTimer = null, lastQuote = "";
 
 // ---------- Helfer ----------
 const esc = s => String(s).replace(/[&<>"']/g, c =>
@@ -185,6 +236,67 @@ function lastEntry(day, exName) {
     .sort((a,b)=> new Date(b.date)-new Date(a.date));
   return s.length ? { date:s[0].date, sets:s[0].entries[exName],
     note:(s[0].notes||{})[exName]||null } : null;
+}
+
+// Reaktionen vergleichen den gleichen Satzplatz im letzten Workout desselben Tages.
+// "Des bedarfs!" und "Muss net schmecke, muss wirke!" sind bekannte Rühl-Sprüche;
+// die übrigen Zeilen sind eigene Gym-Meme-Sprüche, keine Rühl-Zitate.
+const REACTION_QUOTES = {
+  pr: ["Des bedarfs!","Die Hantel hat jetzt Respekt.","Maggus wäre stolz.","Das Gym hat ein neues Problem."],
+  up: ["Des bedarfs!","Muss net schmecke, muss wirke!","Die Hantel kennt jetzt deinen Namen.","Pumpe läuft. Ego bleibt zu Hause.","Mehr Eisen, mehr Drama."],
+  reps: ["Des bedarfs!","Noch eine für den Pump!","Eine mehr im Sparschwein.","Die Wiederholungen vermehren sich."],
+};
+function setReaction(day, ex, index, set) {
+  const last = lastEntry(day, ex);
+  const previous = last?.sets[index];
+  const current = data.active?.entries[ex] || [];
+  const past = data.workouts
+    .filter(w=>w.day===day)
+    .flatMap(w=>w.entries[ex] || []);
+  const historicalWeights = past.map(s=>Number(s.w)).filter(Number.isFinite);
+  const w = Number(set.w);
+  const historicalMax = historicalWeights.length ? Math.max(...historicalWeights) : null;
+  const currentMax = current.length ? Math.max(...current.map(s=>Number(s.w))) : -Infinity;
+  if (historicalMax!==null && w>historicalMax && w>currentMax) {
+    return {kind:"pr", icon:"🏆", title:"NEUER GEWICHTSREKORD!", delta:num(historicalMax)+" → "+num(w)+" kg", detail:ex+" · bisheriges Maximum"};
+  }
+  if (!previous) return null;
+  const dw = w-Number(previous.w);
+  const dr = repsOf(set)-repsOf(previous);
+  if (dw>0) return {kind:"up", icon:"🔥", title:"MEHR GEWICHT!", delta:"+"+num(dw)+" kg", detail:ex+" · Satz "+(index+1)+" im Vergleich zum letzten Training"};
+  if (dw<0) return {kind:"down", icon:"😤", title:"NEVER STEP DOWN", delta:"−"+num(Math.abs(dw))+" kg", detail:"Geplant leichter? Technik geht vor Ego."};
+  if (dr>0) return {kind:"reps", icon:"💪", title:"MEHR WIEDERHOLUNGEN!", delta:"+"+dr+" Wdh. bei gleichem Gewicht", detail:ex+" · Satz "+(index+1)+" im Vergleich zum letzten Training"};
+  return null;
+}
+function clearReaction() {
+  clearTimeout(reactionTimer); reactionTimer = null;
+  document.getElementById("reaction-live").innerHTML = "";
+}
+function showReaction(event) {
+  if (!data.reactionsEnabled || !event) return;
+  clearReaction();
+  const choices = (REACTION_QUOTES[event.kind] || []).filter(q=>q!==lastQuote);
+  const quote = choices.length ? choices[Math.floor(Math.random()*choices.length)] : "";
+  if (quote) lastQuote = quote;
+  // CSS-Partikel statt externer GIF-Dateien: funktioniert auch offline.
+  const colors = ["#7ED957","#FFD166","#5CA8FF","#C4A0FF","#FF7777"];
+  const particles = event.kind==="down" ? "" : Array.from({length:event.kind==="pr"?18:10},(_,i)=>{
+    const angle = 2*Math.PI*i/(event.kind==="pr"?18:10);
+    const dx = Math.round(Math.cos(angle)*85+75), dy = Math.round(Math.sin(angle)*48);
+    return `<span class="reaction-particle" aria-hidden="true" style="--particle:${colors[i%colors.length]};--dx:${dx}px;--dy:${dy}px;--spin:${i*47}deg;--delay:${i*12}ms"></span>`;
+  }).join("");
+  document.getElementById("reaction-live").innerHTML = `<div class="reaction ${event.kind}">${particles}
+    <span class="reaction-icon" aria-hidden="true">${event.icon}</span>
+    <div class="reaction-copy"><div class="reaction-title">${esc(event.title)}</div>
+    <div class="reaction-delta mono">${esc(event.delta)}</div>
+    ${quote?`<div class="reaction-quote">„${esc(quote)}“</div>`:""}
+    <div class="reaction-detail">${esc(event.detail)}</div></div></div>`;
+  reactionTimer=setTimeout(clearReaction,3000);
+}
+function toggleReactions() {
+  data.reactionsEnabled = !data.reactionsEnabled;
+  if (!data.reactionsEnabled) clearReaction();
+  save(); render();
 }
 
 // Satz-Darstellung: berücksichtigt Körpergewicht (BW) und Links/Rechts
@@ -240,6 +352,7 @@ function addSet(ex) {
   const wEl = document.getElementById("w-"+cssId(ex));
   let w = parseFloat(String(wEl.value).replace(",","."));
   if (isNaN(w)) { if (m.bw) w = 0; else return; }
+  if (!Number.isFinite(w)) return;
   let set;
   if (m.uni) {
     const rL = parseInt(document.getElementById("rl-"+cssId(ex)).value,10);
@@ -251,14 +364,18 @@ function addSet(ex) {
     if (isNaN(r) || r<=0) return;
     set = { w, r };
   }
+  let reaction = null;
   if (editing && editing.ex===ex) {
     data.active.entries[ex][editing.index] = set;
     editing = null;
   } else {
+    if (data.reactionsEnabled) reaction = setReaction(data.active.day, ex, data.active.entries[ex].length, set);
     data.active.entries[ex].push(set);
   }
   draftWeights[ex] = wEl.value;
   save(); render();
+  if (reaction) showReaction(reaction);
+  else clearReaction();
 }
 
 function removeSet(ex,i) {
@@ -377,6 +494,7 @@ function render() {
   else if (view==="progress") app.innerHTML = progressView();
   else if (view==="history") app.innerHTML = historyView();
   document.body.classList.toggle("workout-open", view==="workout");
+  if (view!=="workout") clearReaction();
   renderTabs();
   window.scrollTo(0, window.scrollY); // Position halten
 }
@@ -427,6 +545,10 @@ function homeView() {
   html += `<button class="card home-setting" role="switch" aria-checked="${data.homeEnabled}" onclick="toggleHomeWorkout()">
       <div><div style="font-weight:800;font-size:15px">Homeworkout</div>
       <div class="lastline">Optionaler vierter Tag · ${data.homeEnabled?"Ein":"Aus"}</div></div>
+      <span class="switch" aria-hidden="true"></span></button>
+    <button class="card home-setting" role="switch" aria-checked="${data.reactionsEnabled}" onclick="toggleReactions()">
+      <div><div style="font-weight:800;font-size:15px">Gym-Meme-Effekte</div>
+      <div class="lastline">Sprüche &amp; Animationen · ${data.reactionsEnabled?"Ein":"Aus"}</div></div>
       <span class="switch" aria-hidden="true"></span></button>
     <button class="ghost" style="width:100%;margin-top:8px"
     onclick="exportCsv()">Trainingsdaten als CSV exportieren (Excel)</button>
